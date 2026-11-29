@@ -32,7 +32,7 @@ func newTestServer(t *testing.T, versions, deprecated []string) *fiber.App {
 		EncryptionKey: bytes.Repeat([]byte{7}, 32), EmailHMACKey: bytes.Repeat([]byte{9}, 32),
 		FEBaseURL: "http://fe.test", CORSOrigins: []string{"http://fe.test"}, SessionCookieName: "satuara_session", DeviceCookieName: "satuara_device",
 		SessionTTL: time.Hour, RateLimitDevicePerMin: 1000, RateLimitNewDevicePerMin: 1000,
-		APIKeyRequired: false, APIVersions: versions, APIDeprecatedVersions: deprecated,
+		APIKeyRequired: false, AuthDemoLogin: true, AllowedEmailDomain: "ub.ac.id", APIVersions: versions, APIDeprecatedVersions: deprecated,
 		APISunset: "Wed, 31 Mar 2027 00:00:00 GMT",
 	}
 	app, err := server.New(cfg, nil, server.Options{Storage: store, Mailer: mailer.LogMailer{}})
@@ -58,6 +58,11 @@ func TestV2InheritsAllV1Routes(t *testing.T) {
 	t.Parallel()
 	app := newTestServer(t, []string{"v1", "v2"}, nil)
 	v1, v2 := routesOf(app, "/api/v1"), routesOf(app, "/api/v2")
+	for _, r := range []string{"GET /auth/oauth/login", "GET /auth/oauth/callback", "GET /auth/demo", "POST /auth/demo"} {
+		if !slices.Contains(v1, r) {
+			t.Errorf("route %q tidak terdaftar di v1", r)
+		}
+	}
 	if len(v1) < 30 {
 		t.Fatalf("v1 hanya punya %d route; want semua route kontrak FE", len(v1))
 	}

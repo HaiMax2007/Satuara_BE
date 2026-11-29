@@ -19,7 +19,7 @@ req() { local jar=$1 m=$2 p=$3; shift 3
 json() { "$PY" -c "import json,sys; d=json.load(open('out.json',encoding='utf-8')); print(eval(sys.argv[1]))" "$1" 2>/dev/null; }
 login(){ local jar=$1 email=$2 name=${3:-}
   S=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -X POST -H "X-API-Key: $KEY" -b "jar_$jar" -c "jar_$jar" \
-      --data-urlencode "email=$email" --data-urlencode "name=$name" --data-urlencode "next=/beranda" "$BASE/api/v1/auth/sso/simulasi"); }
+      --data-urlencode "email=$email" --data-urlencode "name=$name" --data-urlencode "next=/beranda" "$BASE/api/v1/auth/demo"); }
 
 echo "== Health, API key, versi"
 S=$(curl -s -o out.json -w '%{http_code}' $BASE/api/health); check "health tanpa key" "$S" 200
@@ -27,11 +27,29 @@ S=$(curl -s -o out.json -w '%{http_code}' $BASE/api/v1/faculties); check "tanpa 
 S=$(curl -s -o out.json -w '%{http_code}' -H "X-API-Key: salah-salah-salah-salah-salah-salah-1" $BASE/api/v1/faculties); check "X-API-Key salah" "$S" 403
 req anon GET /api/v1/faculties; check "key benar, belum login" "$S" 401
 S=$(curl -s -o /dev/null -w '%{http_code}' -H "X-API-Key: $KEY" $BASE/api/v9/faculties); check "versi tidak aktif v9" "$S" 404
-H=$(curl -s -D - -o /dev/null -H "X-API-Key: $KEY" $BASE/api/v2/auth/sso/login | tr -d '\r' | grep -i '^x-api-version' | awk '{print $2}'); check "header X-API-Version v2" "$H" v2
-H=$(curl -s -D - -o /dev/null -H "X-API-Key: $KEY" "$BASE/api/v1/auth/sso/login?next=//evil.com" | tr -d '\r' | grep -i '^location' | awk '{print $2}')
-check "open redirect ditolak" "$H" "/api/v1/auth/sso/simulasi?next=%2Fberanda"
+H=$(curl -s -D - -o /dev/null -H "X-API-Key: $KEY" $BASE/api/v2/auth/demo | tr -d '\r' | grep -i '^x-api-version' | awk '{print $2}'); check "header X-API-Version v2" "$H" v2
+S=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -X POST -H "X-API-Key: $KEY" --data-urlencode "preset=mahasiswa" \
+    -d "next=%2F%2Fevil.com" "$BASE/api/v1/auth/demo")  # di-encode: Git Bash mengubah argumen //x menjadi /x
+check "open redirect ditolak" "$S" "302 http://localhost:3000/beranda"
+echo "== Login Google (OAuth)"
+H=$(curl -s -D - -o /dev/null -H "X-API-Key: $KEY" -c jar_oauth "$BASE/api/v1/auth/oauth/login?next=/lapor" | tr -d '\r' | grep -i '^location' | awk '{print $2}')
+case "$H" in
+  https://accounts.google.com/*code_challenge_method=S256*) ok "redirect ke Google + PKCE S256" ;;
+  http://localhost:3000/login?error=oauth_unavailable) ok "GOOGLE_CLIENT_ID kosong → /login?error=oauth_unavailable" ;;
+  *) bad "redirect login Google: $H" ;;
+esac
+case "$H" in https://accounts.google.com/*)
+  grep -q satuara_oauth jar_oauth && ok "cookie flow satuara_oauth dipasang" || bad "cookie flow tidak ada"
+  for p in state= nonce= code_challenge= prompt=select_account; do
+    case "$H" in *"$p"*) ok "parameter $p" ;; *) bad "parameter $p tidak ada" ;; esac
+  done ;;
+esac
+S=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "X-API-Key: $KEY" "$BASE/api/v1/auth/oauth/callback?code=x&state=palsu")
+check "callback tanpa cookie flow" "$S" "302 http://localhost:3000/login?error=session_expired"
+S=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "X-API-Key: $KEY" "$BASE/api/v1/auth/oauth/callback?error=access_denied")
+check "dibatalkan di Google" "$S" "302 http://localhost:3000/login?error=access_denied"
 
-echo "== Login mahasiswa (SSO simulasi)"
+echo "== Login mahasiswa (akun demo, development)"
 login stu mahasiswa.uji@student.ub.ac.id "Budi Santoso"; check "login mahasiswa → 302 ke FE" "$S" "302 http://localhost:3000/beranda"
 grep -q satuara_device jar_stu && ok "cookie satuara_device diterbitkan" || bad "cookie device tidak ada"
 grep -q satuara_session jar_stu && ok "cookie satuara_session diterbitkan" || bad "cookie sesi tidak ada"
@@ -163,10 +181,10 @@ req stu3 GET /api/v1/auth/me; check "perangkat lain keluar" "$S" 401
 req stu GET /api/v1/auth/me; check "perangkat ini tetap login" "$S" 200
 
 echo "== Rate limit per perangkat"
-codes=$(for i in $(seq 1 620); do curl -s -o /dev/null -w '%{http_code}\n' -H "X-API-Key: $KEY" -b jar_spam -c jar_spam $BASE/api/v1/auth/sso/login; done | sort | uniq -c | tr '\n' ' ')
+codes=$(for i in $(seq 1 620); do curl -s -o /dev/null -w '%{http_code}\n' -H "X-API-Key: $KEY" -b jar_spam -c jar_spam $BASE/api/v1/auth/demo; done | sort | uniq -c | tr '\n' ' ')
 echo "    hasil 620 request satu perangkat: $codes"
 echo "$codes" | grep -q ' 429' && ok "perangkat spam kena 429" || bad "tidak ada 429"
-H=$(curl -s -D - -o out.json -H "X-API-Key: $KEY" -b jar_spam $BASE/api/v1/auth/sso/login | tr -d '\r' | grep -i '^retry-after' | awk '{print $2}')
+H=$(curl -s -D - -o out.json -H "X-API-Key: $KEY" -b jar_spam $BASE/api/v1/auth/demo | tr -d '\r' | grep -i '^retry-after' | awk '{print $2}')
 [ -n "$H" ] && ok "header Retry-After: $H" || bad "Retry-After tidak ada"; check "kode rate_limited" "$(json "d['error']['code']")" rate_limited
 req stu GET /api/v1/auth/me; check "perangkat lain (IP sama) tetap jalan" "$S" 200
 

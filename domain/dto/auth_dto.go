@@ -38,18 +38,44 @@ func (a Actor) NewAuditLog(action, target string, at time.Time) *entity.AuditLog
 	return entity.NewAuditLog(a.UserID, a.Role, a.Device.Label, a.Device.Client, action, target, at)
 }
 
-// LoginRequest adalah isian halaman SSO (simulasi). Name hanya dipakai untuk inisial, tidak disimpan.
+// LoginRequest adalah isian halaman akun demo. Name hanya dipakai untuk inisial, tidak disimpan.
 type LoginRequest struct {
 	Email  string
 	Name   string
+	Next   string // halaman FE tujuan (sudah dicek SafeNextPath)
 	Device Device
 }
 
-// LoginResult berisi token sesi (untuk cookie) dan peran pengguna (menentukan halaman tujuan).
+// LoginResult berisi token sesi (untuk cookie), peran pengguna, dan halaman FE tujuan
+// (konselor → /konselor, admin → /admin, mahasiswa → next).
 type LoginResult struct {
-	Token     string
-	ExpiresAt time.Time
-	Role      string
+	Token       string
+	ExpiresAt   time.Time
+	Role        string
+	RedirectURL string
+}
+
+// OAuthIdentity adalah identitas dari ID token Google yang sudah diverifikasi.
+type OAuthIdentity struct {
+	Email         string
+	EmailVerified bool
+	Name          string // hanya untuk inisial, tidak disimpan
+}
+
+// OAuthStart adalah hasil memulai login Google: alamat halaman Google dan isi cookie flow
+// (state, nonce, PKCE verifier, next, perangkat; terenkripsi).
+type OAuthStart struct {
+	AuthURL    string
+	FlowCookie string
+}
+
+// OAuthCallback adalah isi request GET /auth/oauth/callback.
+type OAuthCallback struct {
+	Code          string // ?code= dari Google
+	State         string // ?state= dari Google
+	ProviderError string // ?error= dari Google, mis. "access_denied"
+	FlowCookie    string // cookie flow yang dipasang saat BeginOAuth
+	Device        Device
 }
 
 // SessionUser adalah pengguna yang sedang login (GET /auth/me).

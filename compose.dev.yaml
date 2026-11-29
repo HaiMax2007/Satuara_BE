@@ -7,7 +7,7 @@ services:
     # Semua pengaturan dibaca dari .env (lihat .env.example); di bawah ini hanya yang khusus dev.
     env_file: .env
     environment:
-      # development: data demo (simulasi) diisi otomatis & akun demo tampil di halaman login simulasi
+      # development: data demo (simulasi) diisi otomatis & halaman akun demo aktif di /api/v1/auth/demo
       - APP_ENV=development
       - DB_HOST=db
       # Port Postgres DI DALAM jaringan Docker (selalu 5432 di dev).

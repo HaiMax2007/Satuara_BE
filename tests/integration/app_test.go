@@ -60,6 +60,7 @@ type env struct {
 	app    *server.App
 	db     *gorm.DB
 	mailer *captureMailer
+	oauth  *fakeOAuth
 }
 
 func setup(t *testing.T) *env {
@@ -78,7 +79,7 @@ func setup(t *testing.T) *env {
 	encKey, hmacKey := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{9}, 32)
 	cfg := &config.Config{
 		AppEnv: "development", SessionSecret: []byte(strings.Repeat("s", 40)), EncryptionKey: encKey, EmailHMACKey: hmacKey,
-		CORSOrigins: []string{"http://localhost:3000"}, FEBaseURL: "http://fe.test", SSOMode: "simulasi",
+		CORSOrigins: []string{"http://localhost:3000"}, FEBaseURL: "http://fe.test", AllowedEmailDomain: "ub.ac.id", AuthDemoLogin: true,
 		AdminEmails: []string{"admin.satuara@ub.ac.id"}, SessionTTL: 12 * time.Hour, CaseDeadline: 14 * 24 * time.Hour,
 		WitnessLinkTTL: 168 * time.Hour, SessionCookieName: "satuara_session", DeviceCookieName: "satuara_device",
 		RateLimitDevicePerMin: 10000, RateLimitNewDevicePerMin: 10000, TrustedProxies: []string{"127.0.0.1"},
@@ -104,11 +105,12 @@ func setup(t *testing.T) *env {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	mail := &captureMailer{}
-	app, err := server.New(cfg, db, server.Options{Storage: store, Mailer: mail})
+	oauth := &fakeOAuth{}
+	app, err := server.New(cfg, db, server.Options{Storage: store, Mailer: mail, OAuth: oauth})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, app: app, db: db, mailer: mail}
+	return &env{t: t, app: app, db: db, mailer: mail, oauth: oauth}
 }
 
 // client meniru satu browser/perangkat: menyimpan cookie (device key & sesi).
@@ -176,7 +178,7 @@ func (c *client) send(method, path string, v any) result {
 
 func (c *client) login(email, name string) result {
 	form := url.Values{"email": {email}, "name": {name}, "next": {"/beranda"}}
-	return c.do(http.MethodPost, "/api/v1/auth/sso/simulasi", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+	return c.do(http.MethodPost, "/api/v1/auth/demo", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
 }
 
 func (c *client) upload(slot string, data []byte) result {

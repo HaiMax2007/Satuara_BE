@@ -5,40 +5,37 @@ import (
 	_ "embed"
 	"fmt"
 	"html/template"
-	"net/url"
+	"log/slog"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/requestid"
 
 	"satuara_be/domain/contracts"
 	"satuara_be/domain/dto"
-	"satuara_be/domain/enums"
 	"satuara_be/domain/errx"
 	"satuara_be/internal/middlewares"
 	"satuara_be/pkg/response"
 )
 
-// defaultNext adalah halaman FE tujuan mahasiswa setelah login bila ?next= kosong/tidak aman.
-const defaultNext = "/beranda"
+// FlowCookieName adalah cookie sementara (10 menit) yang menyimpan state/nonce/PKCE login Google.
+const FlowCookieName = "satuara_oauth"
 
-//go:embed simulasi.html
-var simulasiHTML string
+//go:embed demo.html
+var demoHTML string
 
-var simulasiTmpl = template.Must(template.New("simulasi").Parse(simulasiHTML))
+var demoTmpl = template.Must(template.New("demo").Parse(demoHTML))
 
 // HandlerConfig adalah pengaturan HTTP auth dari env (dioper dari server).
 type HandlerConfig struct {
 	SessionCookieName string
 	CookieSecure      bool
 	FEBaseURL         string
-	// ShowDemoAccounts menampilkan tombol akun demo di halaman login simulasi.
-	ShowDemoAccounts bool
-	DemoStudentEmail string
-	DemoCounselor    string
-	DemoAdminEmail   string
+	DemoAccounts      []DemoAccount // tombol di halaman akun demo
+	DemoAnyEmail      bool          // development: tampilkan kolom email bebas
 }
 
-// AuthHandler menerima request HTTP auth, memanggil service, lalu membalas JSON / halaman login.
+// AuthHandler menerima request HTTP auth, memanggil service, lalu membalas redirect / JSON.
 type AuthHandler struct {
 	svc contracts.AuthService
 	cfg HandlerConfig
@@ -48,72 +45,103 @@ func NewAuthHandler(svc contracts.AuthService, cfg HandlerConfig) *AuthHandler {
 	return &AuthHandler{svc: svc, cfg: cfg}
 }
 
-// SSOLogin: GET /api/v1/auth/sso/login?next=/beranda
-// Mode simulasi: arahkan ke halaman login simulasi (path relatif, tetap lewat proxy FE).
-// SSO UB asli nanti cukup mengganti tujuan redirect ini ke penyedia SSO.
-func (h *AuthHandler) SSOLogin(c fiber.Ctx) error {
-	next := SafeNextPath(c.Query("next"), defaultNext)
-	target := "/api/" + middlewares.VersionFrom(c) + "/auth/sso/simulasi?next=" + url.QueryEscape(next)
-	return c.Redirect().Status(fiber.StatusFound).To(target)
+// DemoEnabled bernilai true bila route akun demo perlu didaftarkan.
+func (h *AuthHandler) DemoEnabled() bool {
+	return h.svc.DemoEnabled()
 }
 
-// pageData adalah isi template simulasi.html.
-type pageData struct {
+// OAuthLogin: GET /api/v1/auth/oauth/login?next=/beranda
+// Memasang cookie flow lalu mengarahkan browser ke halaman pilih akun Google.
+func (h *AuthHandler) OAuthLogin(c fiber.Ctx) error {
+	start, err := h.svc.BeginOAuth(c.Query("next"), middlewares.DeviceFrom(c))
+	if err != nil {
+		return h.redirectLoginError(c, err)
+	}
+	h.setFlowCookie(c, start.FlowCookie, int(FlowTTL.Seconds()))
+	return c.Redirect().Status(fiber.StatusFound).To(start.AuthURL)
+}
+
+// OAuthCallback: GET /api/v1/auth/oauth/callback?code=…&state=… (dipanggil browser setelah Google).
+// Selalu redirect ke FE: berhasil → halaman sesuai peran; gagal → /login?error=<kode>.
+// Cookie flow selalu dihapus (sekali pakai).
+func (h *AuthHandler) OAuthCallback(c fiber.Ctx) error {
+	cb := dto.OAuthCallback{
+		Code:          c.Query("code"),
+		State:         c.Query("state"),
+		ProviderError: c.Query("error"),
+		FlowCookie:    c.Cookies(FlowCookieName),
+		Device:        middlewares.DeviceFrom(c),
+	}
+	h.setFlowCookie(c, "", -1)
+
+	res, err := h.svc.CompleteOAuth(c.Context(), cb)
+	if err != nil {
+		return h.redirectLoginError(c, err)
+	}
+	h.setSessionCookie(c, res.Token, res.ExpiresAt)
+	return c.Redirect().Status(fiber.StatusFound).To(res.RedirectURL)
+}
+
+// redirectLoginError mengarahkan ke /login?error=<kode> FE. Error tak terduga (mis. Google tidak bisa
+// dihubungi) dicatat di log lalu dikirim sebagai "oauth_failed".
+func (h *AuthHandler) redirectLoginError(c fiber.Ctx, err error) error {
+	code := errx.ErrOAuthFailed.Code
+	if de, ok := errx.As(err); ok {
+		code = de.Code
+	} else {
+		slog.Error("oauth login", "request_id", requestid.FromContext(c), "err", err)
+	}
+	return c.Redirect().Status(fiber.StatusFound).To(h.cfg.FEBaseURL + loginErrorPath(code))
+}
+
+// demoPage adalah isi template demo.html.
+type demoPage struct {
 	Next      string
 	Email     string
 	Name      string
 	Error     string
-	ShowDemo  bool
+	Presets   []DemoAccount
+	AnyEmail  bool
 	FEBaseURL string
 }
 
-// SimulasiPage: GET /api/v1/auth/sso/simulasi — halaman login berlabel SIMULASI.
-func (h *AuthHandler) SimulasiPage(c fiber.Ctx) error {
-	return h.renderPage(c, fiber.StatusOK, pageData{Next: SafeNextPath(c.Query("next"), defaultNext)})
+// DemoPage: GET /api/v1/auth/demo?next=/beranda — halaman "masuk dengan akun demo" (SIMULASI).
+func (h *AuthHandler) DemoPage(c fiber.Ctx) error {
+	return h.renderDemo(c, fiber.StatusOK, demoPage{Next: SafeNextPath(c.Query("next"), DefaultNext)})
 }
 
-// SimulasiSubmit: POST /api/v1/auth/sso/simulasi (form email, name, next, preset).
-// Berhasil → set cookie sesi, lalu 302 ke FE (konselor → /konselor, admin → /admin, mahasiswa → next).
-// Gagal → halaman login ditampilkan ulang dengan pesan error.
-func (h *AuthHandler) SimulasiSubmit(c fiber.Ctx) error {
-	data := pageData{
-		Next:  SafeNextPath(c.FormValue("next"), defaultNext),
+// DemoSubmit: POST /api/v1/auth/demo (form preset, atau email + name saat development).
+// Berhasil → set cookie sesi lalu 302 ke FE; gagal → halaman ditampilkan ulang dengan pesan.
+func (h *AuthHandler) DemoSubmit(c fiber.Ctx) error {
+	page := demoPage{
+		Next:  SafeNextPath(c.FormValue("next"), DefaultNext),
 		Email: c.FormValue("email"),
 		Name:  c.FormValue("name"),
 	}
-	if h.cfg.ShowDemoAccounts {
-		switch c.FormValue("preset") {
-		case "mahasiswa":
-			data.Email, data.Name = h.cfg.DemoStudentEmail, "Rina Ayu"
-		case "konselor":
-			data.Email, data.Name = h.cfg.DemoCounselor, ""
-		case "admin":
-			data.Email, data.Name = h.cfg.DemoAdminEmail, "Admin Unit"
+	if preset := c.FormValue("preset"); preset != "" {
+		for _, d := range h.cfg.DemoAccounts {
+			if d.Key == preset {
+				page.Email, page.Name = d.Email, d.Name
+			}
 		}
 	}
 
-	res, err := h.svc.Login(c.Context(), dto.LoginRequest{Email: data.Email, Name: data.Name, Device: middlewares.DeviceFrom(c)})
+	res, err := h.svc.DemoLogin(c.Context(), dto.LoginRequest{
+		Email: page.Email, Name: page.Name, Next: page.Next, Device: middlewares.DeviceFrom(c),
+	})
 	if err != nil {
 		de, ok := errx.As(err)
 		if !ok || de.Kind == errx.KindTooMany {
 			return err
 		}
-		data.Error = de.Message
+		page.Error = de.Message
 		if msg, ok := de.Fields["email"]; ok {
-			data.Error = msg
+			page.Error = msg
 		}
-		return h.renderPage(c, pageStatus(de.Kind), data)
+		return h.renderDemo(c, pageStatus(de.Kind), page)
 	}
-
 	h.setSessionCookie(c, res.Token, res.ExpiresAt)
-	dest := data.Next
-	switch res.Role {
-	case enums.RoleKonselor:
-		dest = "/konselor"
-	case enums.RoleAdmin:
-		dest = "/admin"
-	}
-	return c.Redirect().Status(fiber.StatusFound).To(h.cfg.FEBaseURL + dest)
+	return c.Redirect().Status(fiber.StatusFound).To(res.RedirectURL)
 }
 
 // Me: GET /api/v1/auth/me
@@ -160,12 +188,28 @@ func (h *AuthHandler) setSessionCookie(c fiber.Ctx, token string, expires time.T
 	})
 }
 
-func (h *AuthHandler) renderPage(c fiber.Ctx, status int, data pageData) error {
-	data.ShowDemo = h.cfg.ShowDemoAccounts
-	data.FEBaseURL = h.cfg.FEBaseURL
+// setFlowCookie memasang (maxAge > 0) atau menghapus (maxAge < 0) cookie flow OAuth.
+// SameSite=Lax: cookie tetap terkirim saat Google mengarahkan browser kembali (navigasi GET tingkat atas).
+// Path /api/ supaya berlaku untuk callback di semua versi API.
+func (h *AuthHandler) setFlowCookie(c fiber.Ctx, value string, maxAge int) {
+	c.Cookie(&fiber.Cookie{
+		Name:     FlowCookieName,
+		Value:    value,
+		Path:     "/api/",
+		MaxAge:   maxAge,
+		HTTPOnly: true,
+		Secure:   h.cfg.CookieSecure,
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
+}
+
+func (h *AuthHandler) renderDemo(c fiber.Ctx, status int, page demoPage) error {
+	page.Presets = h.cfg.DemoAccounts
+	page.AnyEmail = h.cfg.DemoAnyEmail
+	page.FEBaseURL = h.cfg.FEBaseURL
 	var buf bytes.Buffer
-	if err := simulasiTmpl.Execute(&buf, data); err != nil {
-		return fmt.Errorf("render login page: %w", err)
+	if err := demoTmpl.Execute(&buf, page); err != nil {
+		return fmt.Errorf("render demo page: %w", err)
 	}
 	// Halaman tanpa JavaScript; form hanya boleh dikirim ke API ini, lalu diarahkan ke FE.
 	c.Set(fiber.HeaderContentSecurityPolicy, "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "+
@@ -175,13 +219,15 @@ func (h *AuthHandler) renderPage(c fiber.Ctx, status int, data pageData) error {
 	return c.Status(status).Send(buf.Bytes())
 }
 
-// pageStatus memilih status HTTP halaman login saat gagal.
+// pageStatus memilih status HTTP halaman demo saat gagal.
 func pageStatus(k errx.Kind) int {
 	switch k {
 	case errx.KindValidation:
 		return fiber.StatusUnprocessableEntity
 	case errx.KindForbidden:
 		return fiber.StatusForbidden
+	case errx.KindNotFound:
+		return fiber.StatusNotFound
 	default:
 		return fiber.StatusBadRequest
 	}

@@ -33,6 +33,7 @@ import (
 	"satuara_be/internal/config"
 	"satuara_be/internal/infra/database"
 	"satuara_be/internal/infra/mailer"
+	"satuara_be/internal/infra/oauth"
 	"satuara_be/internal/infra/repository"
 	"satuara_be/internal/infra/storage"
 	"satuara_be/internal/middlewares"
@@ -50,7 +51,8 @@ const EvidenceLinkTTL = 5 * time.Minute
 type Options struct {
 	Storage contracts.FileStorage // nil → dari config (Cloudinary / folder lokal)
 	Mailer  contracts.Mailer      // nil → dari config (SMTP / log)
-	Now     func() time.Time      // nil → waktu sekarang (UTC, presisi mikrodetik seperti Postgres)
+	OAuth   contracts.OAuthProvider
+	Now     func() time.Time // nil → waktu sekarang (UTC, presisi mikrodetik seperti Postgres)
 }
 
 // App adalah aplikasi yang sudah dirakit.
@@ -84,6 +86,15 @@ func New(cfg *config.Config, db *gorm.DB, opts Options) (*App, error) {
 		}
 	}
 	evidenceSigner := signedurl.New(cfg.SessionSecret, EvidenceLinkTTL, now)
+	oauthProvider := opts.OAuth
+	if oauthProvider == nil {
+		oauthProvider = newOAuthProvider(cfg)
+	}
+	demoAccounts := []auth.DemoAccount{
+		{Key: "mahasiswa", Label: "Masuk sebagai mahasiswa demo", Email: database.DemoAccounts.Student, Name: "Rina Ayu"},
+		{Key: "konselor", Label: "Masuk sebagai konselor demo (Dewi)", Email: database.DemoAccounts.Counselor},
+		{Key: "admin", Label: "Masuk sebagai admin unit demo", Email: database.DemoAccounts.Admin, Name: "Admin Demo", Admin: true},
+	}
 
 	// 2. Repository (akses database), satu per entity.
 	facultyRepo := repository.NewFacultyRepository(db)
@@ -107,8 +118,15 @@ func New(cfg *config.Config, db *gorm.DB, opts Options) (*App, error) {
 	counselorSvc := counselor.NewCounselorService(counselorRepo, scheduleRepo, now)
 	facultySvc := faculty.NewFacultyService(facultyRepo, counselorRepo, counselorSvc)
 	authSvc := auth.NewAuthService(
-		auth.Config{EmailHMACKey: cfg.EmailHMACKey, AdminEmails: cfg.AdminEmails, SessionTTL: cfg.SessionTTL},
-		userRepo, sessionRepo, counselorRepo, auditRepo, counselorSvc, transactor, now)
+		auth.Config{
+			EmailHMACKey: cfg.EmailHMACKey, AdminEmails: cfg.AdminEmails, AllowedEmailDomain: cfg.AllowedEmailDomain,
+			SessionTTL: cfg.SessionTTL, FEBaseURL: cfg.FEBaseURL,
+			DemoLogin: cfg.AuthDemoLogin, DemoAnyEmail: cfg.IsDevelopment(), DemoAccounts: demoAccounts,
+		},
+		auth.Deps{
+			UserRepo: userRepo, SessionRepo: sessionRepo, CounselorRepo: counselorRepo, AuditRepo: auditRepo,
+			Directory: counselorSvc, OAuth: oauthProvider, Tx: transactor, Cipher: cipher, Now: now,
+		})
 	witnessNotifier := witness.NewWitnessNotifier(mail, cfg.FEBaseURL)
 	reportSvc := report.NewReportService(
 		report.Config{CaseDeadline: cfg.CaseDeadline, WitnessLinkTTL: cfg.WitnessLinkTTL},
@@ -146,10 +164,8 @@ func New(cfg *config.Config, db *gorm.DB, opts Options) (*App, error) {
 			SessionCookieName: cfg.SessionCookieName,
 			CookieSecure:      cfg.CookieSecure(),
 			FEBaseURL:         cfg.FEBaseURL,
-			ShowDemoAccounts:  cfg.ShouldSeedDemo(),
-			DemoStudentEmail:  database.DemoAccounts.Student,
-			DemoCounselor:     database.DemoAccounts.Counselor,
-			DemoAdminEmail:    firstOr(cfg.AdminEmails, ""),
+			DemoAccounts:      demoAccounts,
+			DemoAnyEmail:      cfg.IsDevelopment(),
 		}),
 		faculty:   faculty.NewFacultyHandler(facultySvc),
 		counselor: counselor.NewCounselorHandler(counselorSvc),
@@ -277,9 +293,14 @@ func newMailer(cfg *config.Config) (contracts.Mailer, error) {
 	return m, nil
 }
 
-func firstOr(list []string, fallback string) string {
-	if len(list) > 0 {
-		return list[0]
+// newOAuthProvider membuat login Google. Tanpa GOOGLE_CLIENT_ID (hanya mungkin di development,
+// config.LoadConfig menolaknya di production) → nil: /auth/oauth/login mengarahkan ke
+// /login?error=oauth_unavailable. Client secret tidak pernah dicetak.
+func newOAuthProvider(cfg *config.Config) contracts.OAuthProvider {
+	if !cfg.OAuthEnabled() {
+		slog.Warn("login Google: GOOGLE_CLIENT_ID kosong, hanya akun demo yang bisa dipakai")
+		return nil
 	}
-	return fallback
+	slog.Info("login Google aktif", "redirect_url", cfg.OAuthRedirectURL, "allowed_domain", cfg.AllowedEmailDomain)
+	return oauth.NewGoogleProvider(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.OAuthRedirectURL)
 }

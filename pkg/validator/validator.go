@@ -87,6 +87,18 @@ var ubEmail = regexp.MustCompile(`^[a-z0-9._%+-]+@([a-z0-9-]+\.)*ub\.ac\.id$`)
 // IsUBStaffEmail mengecek email (huruf kecil) berakhiran ub.ac.id.
 func IsUBStaffEmail(s string) bool { return ubEmail.MatchString(s) }
 
+// HasEmailDomain mengecek email (huruf kecil) berdomain domain atau subdomainnya: dengan domain "ub.ac.id",
+// "a@ub.ac.id" dan "a@student.ub.ac.id" diterima, "a@ub.ac.id.evil.com" dan "a@fakeub.ac.id" ditolak.
+// Sama dengan isAllowedEmail di FE (src/lib/email-domain.ts).
+func HasEmailDomain(email, domain string) bool {
+	at := strings.LastIndexByte(email, '@')
+	if at <= 0 || domain == "" {
+		return false
+	}
+	d := email[at+1:]
+	return d == domain || strings.HasSuffix(d, "."+domain)
+}
+
 // NormalizeEmail: huruf kecil + tanpa spasi di ujung. Dipakai sebelum hash/perbandingan.
 func NormalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 

@@ -6,11 +6,23 @@ import (
 	"satuara_be/domain/dto"
 )
 
-// AuthService berisi aturan login & sesi. Implementasinya ada di internal/app/auth/service.go.
+// AuthService berisi aturan login (Google OAuth + akun demo) & sesi. Implementasinya ada di
+// internal/app/auth (service.go, oauth.go).
 type AuthService interface {
-	// Login menentukan peran dari email, membuat/memperbarui akun, lalu membuat sesi BARU untuk perangkat
-	// pemanggil. Sesi lama di perangkat yang sama dihapus (satu perangkat = satu sesi aktif).
-	Login(ctx context.Context, req dto.LoginRequest) (*dto.LoginResult, error)
+	// BeginOAuth menyiapkan login Google untuk perangkat dev: membuat state, nonce, dan PKCE verifier acak,
+	// lalu mengembalikan alamat halaman Google + cookie flow terenkripsi. next = halaman FE setelah login.
+	BeginOAuth(next string, dev dto.Device) (*dto.OAuthStart, error)
+	// CompleteOAuth memeriksa cookie flow (state, perangkat, kedaluwarsa), menukar code ke Google,
+	// memeriksa email_verified & domain email, lalu membuat sesi BARU untuk perangkat ini.
+	// Error berupa errx dengan Code yang dikirim ke FE lewat /login?error=<code>.
+	CompleteOAuth(ctx context.Context, cb dto.OAuthCallback) (*dto.LoginResult, error)
+
+	// DemoEnabled bernilai true bila halaman akun demo dinyalakan (AUTH_DEMO_LOGIN).
+	DemoEnabled() bool
+	// DemoLogin masuk tanpa Google, untuk demo & pengujian. Di production hanya akun demo (preset) yang
+	// diterima; email bebas hanya di development.
+	DemoLogin(ctx context.Context, req dto.LoginRequest) (*dto.LoginResult, error)
+
 	// Me membentuk pengguna yang sedang login (konselor: beserta data konselornya).
 	Me(ctx context.Context, a dto.Actor) (*dto.SessionUser, error)
 	// Logout menghapus sesi milik token (bila ada).

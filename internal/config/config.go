@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -40,7 +41,16 @@ type Config struct {
 	CloudinaryFolder string
 	UploadDir        string // folder bukti terenkripsi bila CLOUDINARY_URL kosong (development)
 
-	SSOMode     string   // "simulasi"
+	// Login Google (OAuth 2.0 / OpenID Connect).
+	GoogleClientID     string
+	GoogleClientSecret string // rahasia
+	// OAuthRedirectURL harus terdaftar di Google Cloud Console (Authorized redirect URIs). Default lewat
+	// proxy FE: FE_BASE_URL + /api/v1/auth/oauth/callback, supaya cookie sesi ada di domain FE.
+	OAuthRedirectURL   string
+	AllowedEmailDomain string // email boleh login: domain ini atau subdomainnya, mis. ub.ac.id
+	// AuthDemoLogin menyalakan halaman "masuk dengan akun demo" (default: development saja).
+	AuthDemoLogin bool
+
 	AdminEmails []string // email (huruf kecil) yang login sebagai admin
 
 	SessionTTL     time.Duration
@@ -93,7 +103,10 @@ func LoadConfig() (*Config, error) {
 		CloudinaryFolder: getEnv("CLOUDINARY_FOLDER", "satuara"),
 		UploadDir:        getEnv("UPLOAD_DIR", "uploads"),
 
-		SSOMode:     getEnv("SSO_MODE", "simulasi"),
+		GoogleClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
+		GoogleClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
+		AllowedEmailDomain: strings.ToLower(strings.TrimLeft(getEnv("ALLOWED_EMAIL_DOMAIN", "ub.ac.id"), "@.")),
+
 		AdminEmails: splitList(strings.ToLower(getEnv("ADMIN_EMAILS", "admin.satuara@ub.ac.id"))),
 
 		SMTPHost:     os.Getenv("SMTP_HOST"),
@@ -124,6 +137,9 @@ func LoadConfig() (*Config, error) {
 	collect(err)
 	cfg.APIKeyRequired, err = getBool("APIKEY_REQUIRED", true)
 	collect(err)
+	cfg.AuthDemoLogin, err = getBool("AUTH_DEMO_LOGIN", cfg.IsDevelopment())
+	collect(err)
+	cfg.OAuthRedirectURL = getEnv("OAUTH_REDIRECT_URL", cfg.FEBaseURL+"/api/v1/auth/oauth/callback")
 
 	sessionHours, err := getInt("SESSION_TTL_HOURS", 12, 1, 24*30)
 	collect(err)
@@ -156,8 +172,18 @@ func LoadConfig() (*Config, error) {
 	if cfg.DBUser == "" || cfg.DBName == "" {
 		errs = append(errs, errors.New("DB_USER dan DB_NAME wajib diisi"))
 	}
-	if cfg.SSOMode != "simulasi" {
-		errs = append(errs, fmt.Errorf("SSO_MODE %q belum didukung, gunakan \"simulasi\"", cfg.SSOMode))
+	if (cfg.GoogleClientID == "") != (cfg.GoogleClientSecret == "") {
+		errs = append(errs, errors.New("GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET harus diisi berpasangan"))
+	}
+	if u, err := url.Parse(cfg.OAuthRedirectURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs = append(errs, errors.New("OAUTH_REDIRECT_URL harus URL lengkap, mis. https://satuara.example/api/v1/auth/oauth/callback"))
+	}
+	if cfg.AuthDemoLogin && !cfg.ShouldSeedDemo() {
+		// Tanpa data demo, akun konselor demo (Dewi) tidak ada dan akan masuk sebagai mahasiswa.
+		errs = append(errs, errors.New("AUTH_DEMO_LOGIN=true di production butuh SEED_DEMO=true"))
+	}
+	if !strings.Contains(cfg.AllowedEmailDomain, ".") {
+		errs = append(errs, errors.New("ALLOWED_EMAIL_DOMAIN harus domain, mis. ub.ac.id"))
 	}
 	if len(cfg.APIVersions) == 0 {
 		errs = append(errs, errors.New("API_VERSIONS minimal berisi satu versi, mis. v1"))
@@ -175,6 +201,12 @@ func LoadConfig() (*Config, error) {
 		}
 		if cfg.CloudinaryURL == "" {
 			errs = append(errs, errors.New("CLOUDINARY_URL wajib diisi di production (folder lokal hilang saat container dibuat ulang)"))
+		}
+		if !cfg.OAuthEnabled() {
+			errs = append(errs, errors.New("GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET wajib diisi di production"))
+		}
+		if !strings.HasPrefix(cfg.OAuthRedirectURL, "https://") {
+			errs = append(errs, errors.New("OAUTH_REDIRECT_URL wajib https di production"))
 		}
 	}
 	if cfg.APIKeyRequired && len(cfg.APIKeys) == 0 {
@@ -198,6 +230,11 @@ func (c *Config) IsDevelopment() bool {
 // ShouldSeedDemo menentukan apakah data demo (fakultas, konselor, kasus contoh) diisi saat start.
 func (c *Config) ShouldSeedDemo() bool {
 	return c.IsDevelopment() || c.SeedDemo
+}
+
+// OAuthEnabled bernilai true bila kredensial Google sudah diisi.
+func (c *Config) OAuthEnabled() bool {
+	return c.GoogleClientID != "" && c.GoogleClientSecret != ""
 }
 
 // CookieSecure: cookie hanya dikirim lewat HTTPS di production.

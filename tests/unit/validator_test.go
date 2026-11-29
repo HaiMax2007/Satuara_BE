@@ -72,3 +72,25 @@ func TestDraftUpdateOptionalFields(t *testing.T) {
 		t.Error("field yang tidak dikirim tidak boleh dianggap set")
 	}
 }
+
+func TestHasEmailDomain(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		email string
+		want  bool
+	}{
+		{"dewi@ub.ac.id", true},
+		{"rina@student.ub.ac.id", true},
+		{"dosen@filkom.ub.ac.id", true},
+		{"x@ub.ac.id.evil.com", false},
+		{"x@fakeub.ac.id", false},
+		{"x@gmail.com", false},
+		{"@ub.ac.id", false},
+		{"ub.ac.id", false},
+	}
+	for _, tt := range tests {
+		if got := validator.HasEmailDomain(tt.email, "ub.ac.id"); got != tt.want {
+			t.Errorf("HasEmailDomain(%q) = %v; want %v", tt.email, got, tt.want)
+		}
+	}
+}

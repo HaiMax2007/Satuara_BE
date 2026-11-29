@@ -3,7 +3,8 @@
 API untuk **SATUARA** (*Satu Pintu, Setiap Suara Berarti*): pelaporan & pendampingan kasus kekerasan seksual di
 Universitas Brawijaya. Go 1.27 · Fiber v3 · PostgreSQL 18 · GORM · Docker.
 
-> **Prototipe.** Login memakai **SSO simulasi** (halaman berlabel SIMULASI) dan data demo bersifat fiktif.
+> **Prototipe.** Login memakai **akun Google UB** (OAuth 2.0 / OpenID Connect, hanya email `…ub.ac.id`).
+> Untuk demo tanpa akun UB tersedia halaman **akun demo** berlabel SIMULASI; data demo bersifat fiktif.
 > SATUARA melengkapi ULTKSP/ULKT, bukan menggantikannya.
 
 ## Menjalankan (development)
@@ -20,15 +21,17 @@ curl http://localhost:4010/api/health      # {"status":"ok","versions":["v1"]}
 | PostgreSQL | localhost:5410 |
 | pgAdmin | http://localhost:8090 |
 
-Di development, data demo diisi otomatis dan halaman login simulasi menampilkan tombol akun demo:
+Di development, data demo diisi otomatis dan halaman **akun demo** aktif di
+`http://localhost:3000/api/v1/auth/demo` (lewat proxy FE) dengan tombol:
 
-| Peran | Email |
+| Peran | Email (fiktif) |
 |---|---|
 | Mahasiswa (pemilik SAT-0012) | `mahasiswa.demo@student.ub.ac.id` |
 | Konselor (Dewi, ULKT FILKOM) | `dewi.anggraini@ub.ac.id` |
-| Admin unit | email pertama di `ADMIN_EMAILS` |
+| Admin unit | `admin.demo@ub.ac.id` (admin hanya lewat halaman demo) |
 
-Email mahasiswa `…@student.ub.ac.id` mana pun bisa login. Konselor lain: `nama.belakang@ub.ac.id` (mis. `bima.santoso@ub.ac.id`).
+Khusus development, halaman demo juga punya kolom email bebas (dipakai E2E). Konselor demo lain:
+`nama.belakang@ub.ac.id` (mis. `bima.santoso@ub.ac.id`).
 Bila `SMTP_HOST` kosong, email (termasuk **link saksi**) dicetak ke log: `docker compose -f compose.dev.yaml logs api`.
 Tautan saksi demo: `http://localhost:3000/saksi/demo-saksi-sat-0012`.
 
@@ -69,6 +72,42 @@ Alur satu request: `routes.go` → middleware (API key → device → rate limit
 `domain/errx/x_errx.go` → `domain/dto/x_dto.go` → `domain/contracts/x_repository.go` & `x_service.go` →
 `internal/infra/repository/x_repository.go` → `internal/app/x/{service,handler,routes}.go` → rakit di
 `internal/server/server.go` → panggil `x.RegisterRoutes` di `registerV1` (`internal/server/routes.go`) → tabel endpoint README.
+
+## Login dengan Google (OAuth 2.0 / OpenID Connect)
+
+```
+FE "Masuk dengan Google"
+  → GET /api/v1/auth/oauth/login?next=/lapor        (lewat proxy FE, cookie di domain FE)
+      BE buat state + nonce + PKCE verifier acak → cookie satuara_oauth (terenkripsi, 10 menit, terikat perangkat)
+  → 302 ke Google (scope openid email profile, code_challenge S256, nonce, prompt=select_account)
+  → pengguna memilih akun Google UB
+  → GET {FE}/api/v1/auth/oauth/callback?code&state
+      BE cek cookie flow (state cocok, perangkat sama, belum kedaluwarsa) → tukar code + verifier ke Google
+      → verifikasi ID token (tanda tangan Google, issuer, audience, exp, nonce) → email_verified
+      → domain ub.ac.id / *.ub.ac.id → peran → sesi (cookie satuara_session) → cookie flow dihapus
+  → 302 ke FE: konselor /konselor, admin /admin, mahasiswa next
+     gagal → {FE}/login?error=<kode>
+```
+
+**Peran:** email di `ADMIN_EMAILS` → admin; email akun konselor → konselor (status `diundang` jadi `aktif` saat
+login pertama, `nonaktif` ditolak); email `…ub.ac.id` lain (termasuk staf/dosen) → mahasiswa (pelapor).
+
+**Kode error** (`/login?error=`, ditampilkan `src/app/login/page.tsx` FE): `domain_not_allowed`,
+`email_not_verified`, `access_denied`, `account_inactive`, `session_expired`, `oauth_failed`,
+`oauth_unavailable` (development tanpa `GOOGLE_CLIENT_ID`).
+
+**Menyiapkan Google Cloud (sekali):**
+1. [console.cloud.google.com](https://console.cloud.google.com) → buat project → **APIs & Services → OAuth consent
+   screen**: User type *External*, scope `openid`, `email`, `profile` (non-sensitif, tanpa verifikasi Google).
+   Selama status *Testing* hanya akun yang didaftarkan di **Test users** yang bisa login: tambahkan akun tim,
+   atau klik **Publish app** sebelum lomba.
+2. **Credentials → Create credentials → OAuth client ID → Web application**. Authorized redirect URIs:
+   `http://localhost:3000/api/v1/auth/oauth/callback` dan `https://<domain-FE>/api/v1/auth/oauth/callback`.
+3. Isi `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` di `.env` (production: secret `ENV_PROD`), restart API.
+4. Daftarkan email UB-mu di `ADMIN_EMAILS` untuk mencoba alur admin → tambah konselor sungguhan.
+
+> Catatan: admin Google Workspace UB bisa membatasi aplikasi pihak ketiga untuk akun mahasiswa. Coba login dengan
+> akun `@student.ub.ac.id` sedini mungkin; bila diblokir, akun `@ub.ac.id` dan halaman akun demo tetap bisa dipakai.
 
 ## Keamanan & privasi (PRD N1)
 
@@ -130,8 +169,9 @@ Format sukses `{"data": …}` (tanpa isi → 204). Error `{"error":{"code","mess
 
 | Method | Path | Peran | Keterangan |
 |---|---|---|---|
-| GET | `/auth/sso/login?next=` | – | Redirect ke halaman login (simulasi) |
-| GET/POST | `/auth/sso/simulasi` | – | Halaman & proses login simulasi → cookie sesi → 302 ke FE |
+| GET | `/auth/oauth/login?next=` | – | Mulai login Google → 302 ke Google |
+| GET | `/auth/oauth/callback` | – | Kembali dari Google → cookie sesi → 302 ke FE (gagal: `/login?error=`) |
+| GET/POST | `/auth/demo?next=` | – | Halaman & proses akun demo (hanya bila `AUTH_DEMO_LOGIN` aktif) |
 | GET | `/auth/me` | semua | `SessionUser` (+ data konselor) |
 | POST | `/auth/logout` | – | 204 |
 | POST | `/auth/sessions/revoke-others` | semua | 204 |
@@ -179,7 +219,12 @@ Kontrak lengkap: `Frontend-SATUARA/docs/API_CONTRACT.md` dan `src/lib/api/types.
 3. `src/lib/config.ts`: `apiPrefix: process.env.NEXT_PUBLIC_API_PREFIX ?? "/api/v1"` (untuk mencoba `/api/v2`).
 4. Tangani `fields` dari 422 di halaman Bukti/Saksi/Tinjau (tepat 3 bukti, 3 saksi, consent wajib).
 5. Konselor: percakapan `tanpa_laporan` (chat "didengar dulu") sudah dikembalikan `GET /conversations`.
-6. Production: `FE_BASE_URL` BE = domain FE; bila FE & API beda server, tambahkan IP server FE ke `TRUSTED_PROXIES`.
+6. Login Google sudah sesuai `authService.startOAuthLogin` & `/login?error=` FE. Tambahkan kode `oauth_failed`
+   / `oauth_unavailable` ke `LOGIN_ERRORS` bila ingin pesan khusus (sekarang jatuh ke pesan umum).
+7. Mode demo dengan backend sungguhan (`NEXT_PUBLIC_DEMO_MODE=true`, `NEXT_PUBLIC_USE_MOCK=false`): tampilkan
+   tautan "Masuk dengan akun demo" ke `${apiPrefix}/auth/demo?next=<next>` (navigasi biasa, bukan fetch) di
+   halaman login, menggantikan tombol simulasi yang sekarang hanya bekerja di mode mock.
+8. Production: `FE_BASE_URL` BE = domain FE; bila FE & API beda server, tambahkan IP server FE ke `TRUSTED_PROXIES`.
 
 ## Test
 
@@ -200,6 +245,9 @@ Postgres service), build, dan build image production; deploy ke VPS hanya saat p
 ## Production (VPS)
 
 `compose.prod.yaml` membaca `.env` yang ditulis workflow dari secret `ENV_PROD`. Wajib terisi:
-`PORT DB_PORT DB_USER DB_PASSWORD DB_NAME SESSION_SECRET ENCRYPTION_KEY EMAIL_HMAC_KEY API_KEYS FE_BASE_URL CLOUDINARY_URL`.
+`PORT DB_PORT DB_USER DB_PASSWORD DB_NAME SESSION_SECRET ENCRYPTION_KEY EMAIL_HMAC_KEY API_KEYS FE_BASE_URL CLOUDINARY_URL GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET`
+(+ `OAUTH_REDIRECT_URL` https bila FE tidak di `FE_BASE_URL`). Halaman akun demo mati di production kecuali
+`AUTH_DEMO_LOGIN=true` (butuh `SEED_DEMO=true`; jangan dinyalakan di server berisi laporan sungguhan karena
+admin demo bisa mengelola akun konselor).
 Simpan cadangan `ENCRYPTION_KEY` dengan aman: tanpa kunci ini data terenkripsi tidak bisa dibaca.
 `SEED_DEMO=true` mengisi data demo di production (mis. untuk Final Day).

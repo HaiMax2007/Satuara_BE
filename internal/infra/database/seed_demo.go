@@ -15,13 +15,15 @@ import (
 	"satuara_be/pkg/crypto"
 )
 
-// DemoAccounts adalah email akun demo (SIMULASI) yang dipakai halaman login simulasi.
+// DemoAccounts adalah email akun demo (SIMULASI, fiktif) yang dipakai halaman akun demo.
+// Admin demo hanya berperan admin bila masuk lewat halaman akun demo (bukan lewat Google).
 var DemoAccounts = struct {
-	Student, OtherStudent, Counselor string
+	Student, OtherStudent, Counselor, Admin string
 }{
 	Student:      "mahasiswa.demo@student.ub.ac.id",
 	OtherStudent: "mahasiswa.lain@student.ub.ac.id",
 	Counselor:    "dewi.anggraini@ub.ac.id",
+	Admin:        "admin.demo@ub.ac.id",
 }
 
 // DemoWitnessToken adalah token tautan saksi demo yang bisa dibuka di /saksi/<token> (hanya development).

@@ -4,20 +4,11 @@ services:
       context: .
       dockerfile: docker/prod/Dockerfile
     restart: unless-stopped
+    # Semua pengaturan dibaca dari .env (ditulis workflow deploy dari secret ENV_PROD).
+    env_file: .env
     environment:
       APP_ENV: production
-      PORT: ${PORT}
       DB_HOST: db
-      DB_PORT: ${DB_PORT}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
-      DB_NAME: ${DB_NAME}
-      SESSION_SECRET: ${SESSION_SECRET}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
-      EMAIL_HMAC_KEY: ${EMAIL_HMAC_KEY}
-      CORS_ORIGINS: ${CORS_ORIGINS}
-      CLOUDINARY_URL: ${CLOUDINARY_URL}
-      CLOUDINARY_FOLDER: ${CLOUDINARY_FOLDER}
     ports:
       - "${PORT}:${PORT}"
     depends_on:
@@ -28,7 +19,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 
   db:
     image: postgres:18-alpine

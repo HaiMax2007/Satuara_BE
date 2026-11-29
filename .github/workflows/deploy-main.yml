@@ -18,6 +18,22 @@ jobs:
     name: CI (Go build, vet, test)
     runs-on: ubuntu-latest
 
+    # Postgres sementara untuk integration test (tests/integration): uji kontrol akses & aturan submit.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: satuara_ci
+          POSTGRES_PASSWORD: satuara_ci
+          POSTGRES_DB: satuara_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U satuara_ci -d satuara_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v4
@@ -39,8 +55,10 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Go test
-        run: go test ./...
+      - name: Go test (unit + integration)
+        env:
+          TEST_DATABASE_URL: postgres://satuara_ci:satuara_ci@localhost:5432/satuara_test?sslmode=disable
+        run: go test -race ./...
 
       - name: Go build
         run: go build -o /dev/null ./cmd/app
@@ -113,7 +131,7 @@ jobs:
             chmod 600 .env
 
             MISSING=""
-            for KEY in PORT DB_PORT DB_USER DB_PASSWORD DB_NAME SESSION_SECRET ENCRYPTION_KEY EMAIL_HMAC_KEY; do
+            for KEY in PORT DB_PORT DB_USER DB_PASSWORD DB_NAME SESSION_SECRET ENCRYPTION_KEY EMAIL_HMAC_KEY API_KEYS FE_BASE_URL CLOUDINARY_URL; do
               if ! grep -Eq "^[[:space:]]*${KEY}=.+" .env; then
                 MISSING="$MISSING $KEY"
               fi

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Masuk · SATUARA (SIMULASI)</title>
+<style>
+  :root { color-scheme: light dark; --ungu: #5b3fd1; --teks: #1f1d2b; --abu: #6b6880; --latar: #f6f4fb; --kartu: #fff; --garis: #e4e0f0; }
+  @media (prefers-color-scheme: dark) { :root { --teks: #ece9f7; --abu: #a9a5bf; --latar: #15131d; --kartu: #1e1b29; --garis: #322e43; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--latar); color: var(--teks); line-height: 1.5; }
+  main { max-width: 26rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+  .label { display: inline-block; background: #fff4d6; color: #7a5300; border: 1px solid #f0d58a; border-radius: 999px; padding: .2rem .75rem; font-size: .8rem; font-weight: 600; letter-spacing: .02em; }
+  h1 { font-size: 1.4rem; margin: .9rem 0 .3rem; }
+  p { margin: 0 0 1rem; color: var(--abu); font-size: .95rem; }
+  .kartu { background: var(--kartu); border: 1px solid var(--garis); border-radius: 1rem; padding: 1.25rem; }
+  label { display: block; font-weight: 600; font-size: .9rem; margin: .8rem 0 .3rem; }
+  input { width: 100%; font: inherit; padding: .7rem .8rem; border: 1px solid var(--garis); border-radius: .6rem; background: transparent; color: inherit; }
+  input:focus { outline: 2px solid var(--ungu); outline-offset: 1px; }
+  .bantu { font-size: .8rem; color: var(--abu); margin-top: .3rem; }
+  button { width: 100%; font: inherit; font-weight: 600; padding: .75rem; border-radius: .6rem; border: 0; background: var(--ungu); color: #fff; margin-top: 1.1rem; cursor: pointer; }
+  .demo button { background: transparent; color: var(--ungu); border: 1px solid var(--ungu); margin-top: .5rem; }
+  .galat { background: #fdecec; color: #8a1c1c; border: 1px solid #f3c2c2; border-radius: .6rem; padding: .6rem .8rem; font-size: .9rem; margin-bottom: .5rem; }
+  .privasi { font-size: .82rem; color: var(--abu); margin-top: 1rem; }
+  hr { border: 0; border-top: 1px solid var(--garis); margin: 1.4rem 0 .6rem; }
+</style>
+</head>
+<body>
+<main>
+  <span class="label">SIMULASI · bukan SSO UB asli</span>
+  <h1>Masuk ke SATUARA</h1>
+  <p>Integrasi SSO UB belum tersedia untuk prototipe, jadi halaman ini meniru alurnya. Jangan masukkan kata sandi apa pun.</p>
+
+  <div class="kartu">
+    {{if .Error}}<div class="galat" role="alert">{{.Error}}</div>{{end}}
+    <form method="post">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <label for="email">Email UB</label>
+      <input id="email" name="email" type="email" inputmode="email" autocomplete="email" required value="{{.Email}}" placeholder="nama@student.ub.ac.id">
+      <label for="name">Nama (opsional)</label>
+      <input id="name" name="name" type="text" autocomplete="name" maxlength="100" value="{{.Name}}" placeholder="Hanya inisial yang disimpan">
+      <div class="bantu">SATUARA tidak menyimpan nama maupun email aslimu. Email disimpan sebagai hash.</div>
+      <button type="submit">Masuk</button>
+    </form>
+
+    {{if .ShowDemo}}
+    <hr>
+    <form method="post" class="demo">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <div class="bantu">Akun demo (data simulasi):</div>
+      <button type="submit" name="preset" value="mahasiswa">Masuk sebagai mahasiswa demo</button>
+      <button type="submit" name="preset" value="konselor">Masuk sebagai konselor demo</button>
+      <button type="submit" name="preset" value="admin">Masuk sebagai admin unit</button>
+    </form>
+    {{end}}
+  </div>
+
+  <p class="privasi">SATUARA bukan layanan darurat. Bila kamu dalam bahaya, segera hubungi bantuan darurat terdekat.</p>
+</main>
+</body>
+</html>

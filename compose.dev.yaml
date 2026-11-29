@@ -1,0 +1,83 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/dev/Dockerfile
+    restart: unless-stopped
+    environment:
+      - APP_ENV=development
+      - PORT=${PORT}
+      - DB_HOST=${DB_HOST}
+      # Port Postgres DI DALAM jaringan Docker (selalu 5432 di dev).
+      # DB_PORT di .env adalah port di laptop, jadi tidak dipakai di sini.
+      - DB_PORT=5432
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      # Secret khusus development (bukan rahasia); produksi wajib memakai nilai lain
+      - SESSION_SECRET=${SESSION_SECRET}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - EMAIL_HMAC_KEY=${EMAIL_HMAC_KEY}
+      # Alamat FE yang boleh memanggil API, pisahkan dengan koma
+      - CORS_ORIGINS=${CORS_ORIGINS}
+      # Penyimpanan bukti laporan (gambar/PDF)
+      - CLOUDINARY_URL=${CLOUDINARY_URL}
+      - CLOUDINARY_FOLDER=${CLOUDINARY_FOLDER}
+    ports:
+      # API di laptop: http://localhost:${PORT} (mis. 4010)
+      - "${PORT}:${PORT}"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - .:/app
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:${PORT}/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      # POSTGRES_USER otomatis menjadi superuser
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    # Database di laptop: localhost:${DB_PORT} (mis. 5410), supaya tidak bentrok dengan PostgreSQL lokal (5432)
+    ports:
+      - "${DB_PORT}:5432"
+    volumes:
+      # Postgres 18 menyimpan data di /var/lib/postgresql/<versi>, jadi yang di-mount folder induknya
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  pgadmin:
+    image: dpage/pgadmin4:9
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      # Mode desktop: pgAdmin langsung terbuka tanpa halaman login (khusus development)
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+    ports:
+      - "${PGADMIN_PORT}:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      # Daftar server yang otomatis muncul di pgAdmin (dibaca saat pertama kali dijalankan)
+      - ./docker/dev/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  pgadmin_data:

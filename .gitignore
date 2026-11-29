@@ -1,1 +1,6 @@
 docs
+tmp
+.env
+*.log
+*.exe
+/.claude

@@ -1,0 +1,140 @@
+name: Deploy Satuara BE (Main)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# Satu deploy dalam satu waktu; deploy berikutnya menunggu, tidak membatalkan yang sedang jalan.
+concurrency:
+  group: deploy-main-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI (Go build, vet, test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check gofmt
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "File berikut belum di-gofmt:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test
+        run: go test ./...
+
+      - name: Go build
+        run: go build -o /dev/null ./cmd/app
+
+      - name: Build production Docker image
+        run: docker build -f docker/prod/Dockerfile -t satuara-be:ci .
+
+  deploy:
+    name: CI/CD to VPS
+    needs: ci
+    # Pull request hanya menjalankan CI; deploy hanya saat push ke main.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    strategy:
+      max-parallel: 1
+      matrix:
+        include:
+          - name: SATUARA VPS
+            host: VPS_HOST
+            key: VPS_KEY
+            compose: compose.prod.yaml
+
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Deploy to ${{ matrix.name }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets[matrix.host] }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets[matrix.key] }}
+          port: ${{ secrets.VPS_PORT }}
+
+          script: |
+            set -e
+
+            REPO="https://${{ github.repository_owner }}:${{ secrets.GIT_TOKEN }}@github.com/${{ github.repository }}.git"
+            DIR="${{ secrets.VPS_PATH }}"
+            BRANCH="main"
+
+            echo "===== Sync Repository ====="
+
+            if [ ! -d "$DIR/.git" ]; then
+              echo "Cloning repository..."
+              git clone --branch "$BRANCH" "$REPO" "$DIR"
+            fi
+
+            cd "$DIR"
+
+            CURRENT_REMOTE=$(git remote get-url origin)
+
+            if [ "$CURRENT_REMOTE" != "$REPO" ]; then
+              echo "Updating remote URL..."
+              git remote set-url origin "$REPO"
+            fi
+
+            # .env di-gitignore, jadi tidak tersentuh oleh reset --hard
+            git fetch origin "$BRANCH"
+            git reset --hard "origin/$BRANCH"
+
+            echo "===== Write .env ====="
+
+            # Isi .env produksi diambil dari secret ENV_PROD (isi lengkap file .env).
+            # Heredoc ber-kutip supaya karakter $ di dalam secret tidak diekspansi shell.
+            cat > .env <<'SATUARA_ENV_EOF'
+            ${{ secrets.ENV_PROD }}
+            SATUARA_ENV_EOF
+            chmod 600 .env
+
+            MISSING=""
+            for KEY in PORT DB_PORT DB_USER DB_PASSWORD DB_NAME SESSION_SECRET ENCRYPTION_KEY EMAIL_HMAC_KEY; do
+              if ! grep -Eq "^[[:space:]]*${KEY}=.+" .env; then
+                MISSING="$MISSING $KEY"
+              fi
+            done
+
+            if [ -n "$MISSING" ]; then
+              echo "Variabel wajib kosong / tidak ada di ENV_PROD:$MISSING"
+              exit 1
+            fi
+
+            echo "===== Start / Update Containers ====="
+
+            # --wait: tunggu sampai healthcheck api & db sehat, gagal kalau tidak sehat.
+            docker compose \
+              -f "${{ matrix.compose }}" \
+              up -d --build --remove-orphans --wait --wait-timeout 180
+
+            docker compose -f "${{ matrix.compose }}" ps
+
+            echo "===== Cleanup Old Images ====="
+
+            docker image prune -f
+
+            echo "===== Deployment Completed ====="
